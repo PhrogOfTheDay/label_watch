@@ -8,7 +8,6 @@ from label_watch.database_reader import (
     get_drug_monitored_sections,
     get_tracked_drugs,
 )
-from label_watch.file_handler import createNewFileUsingProductIds
 
 
 async def add_new_option() -> None:
@@ -82,6 +81,7 @@ async def show_selected(
     grid: ui.aggrid,
     save_selected: Callable,
     get_options: Callable,
+    create_snapshots: Callable,
 ) -> None:
 
     rows = await grid.get_selected_rows()
@@ -155,7 +155,7 @@ async def show_selected(
                     selected_set_ids,
                     selected_option_ids,
                 )
-                createNewFileUsingProductIds(product_ids)
+                create_snapshots(product_ids)
 
             except Exception as exc:
                 ui.notify(
@@ -214,6 +214,7 @@ def renderGrid(
                 grid,
                 save_selected,
                 get_options,
+                create_snapshots,
             )
 
         ui.button(

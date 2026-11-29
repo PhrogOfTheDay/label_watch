@@ -8,7 +8,10 @@ import typer
 from label_watch.database_reader import (
     add_tracked_drug,
     add_tracked_drugs,
+    create_option,
+    fetch_tracked_field_values,
     filter_records_by_dosage_form,
+    get_available_fields,
     read_all_brand_names,
     read_all_generic_names,
     read_all_manufacturers,
@@ -18,6 +21,7 @@ from label_watch.database_reader import (
 )
 from label_watch.file_handler import createNewFileUsingProductIds
 from label_watch.gui import renderGrid
+from label_watch.snapshots import generate_snapshot
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -87,14 +91,41 @@ def select_labels_phase2(
         return
 
     if len(returned_records) == 1:
-        typer.echo(
-            "Only one set id matching your query was found, moving to automatically add it to tracked set ids"
-        )
-        createNewFileUsingProductIds([add_tracked_drug(record=returned_records[0])]
-                                     )
-        typer.echo(
-            "Added to set ids to monitor and created a snapshot for the current version of the label"
-        )
+        typer.echo("Only one record found; adding to tracked set ids.")
+        record = returned_records[0]
+
+        # --- Pick or create a tracking option (mirrors the web GUI) ---
+        options = read_all_options()
+        option_names = [opt["name"] for opt in options]
+        choice = questionary.select(
+            "Select a tracking option:",
+            choices=option_names + ["Create New Option"],
+        ).ask()
+
+        if choice == "Create New Option":
+            new_name = questionary.text("Enter a name for the new option:").ask()
+            available_fields = get_available_fields()
+            chosen_fields = questionary.checkbox(
+                "Select fields to track (space to toggle):",
+                choices=available_fields,
+            ).ask()
+            if not chosen_fields:
+                typer.echo("No fields selected, aborting.")
+                return
+            option_id = create_option(new_name, chosen_fields)
+            tracked_fields = chosen_fields
+        else:
+            selected_option = next(o for o in options if o["name"] == choice)
+            option_id = selected_option["id"]
+            tracked_fields = selected_option["list_of_options"]
+
+        # Save drug with the chosen option
+        product_id = add_tracked_drug(record=record, option_ids=[option_id])
+
+        # Fetch actual field values from the CSV and generate snapshot
+        tracked_data = fetch_tracked_field_values(record["set_id"], tracked_fields)
+        snapshot_path = generate_snapshot(record, tracked_data, product_id=product_id)
+        typer.echo(f"Snapshot created at {snapshot_path}")
         return
 
     available_dosage_forms = read_dosage_forms(returned_records)
@@ -156,7 +187,12 @@ def select_labels_phase2(
         records = [records_by_set_id[set_id] for set_id in dict.fromkeys(set_ids)]
         return add_tracked_drugs(records, option_ids=option_ids)
 
-    renderGrid(display_df, save_selection, get_options=read_all_options)
+    renderGrid(
+        display_df,
+        save_selection,
+        get_options=read_all_options,
+        create_snapshots=createNewFileUsingProductIds,
+    )
 
 
 @app.command(name="add_labels")

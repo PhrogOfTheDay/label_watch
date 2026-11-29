@@ -1,29 +1,33 @@
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 
-from loguru import logger
-from tqdm import tqdm
-import typer
-
-from src.label_watch.cli import PROCESSED_DATA_DIR, RAW_DATA_DIR
-
-app = typer.Typer()
+from config.config import comparisons_folder, snapshot_template
 
 
-@app.command()
-def main(
-    # ---- REPLACE DEFAULT PATHS AS APPROPRIATE ----
-    input_path: Path = RAW_DATA_DIR / "dataset.csv",
-    output_path: Path = PROCESSED_DATA_DIR / "dataset.csv",
-    # ----------------------------------------------
-):
-    # ---- REPLACE THIS WITH YOUR OWN CODE ----
-    logger.info("Processing dataset...")
-    for i in tqdm(range(10), total=10):
-        if i == 5:
-            logger.info("Something happened for iteration 5.")
-    logger.success("Processing dataset complete.")
-    # -----------------------------------------
+def generate_snapshot(record: dict, tracked_data: dict, product_id: int) -> Path:
+    template = snapshot_template.read_text(encoding="utf-8")
+    openfda = record.get("openfda", {})
 
+    metadata = {
+        "brand_name": ", ".join(openfda.get("brand_name", [])),
+        "generic_name": ", ".join(openfda.get("generic_name", [])),
+        "manufacturer_name": ", ".join(openfda.get("manufacturer_name", [])),
+        "set_id": record.get("set_id", ""),
+        "id": record.get("id", ""),
+        "version": record.get("version", ""),
+        "effective_time": record.get("effective_time", ""),
+        "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+    }
 
-if __name__ == "__main__":
-    app()
+    tracked_json = json.dumps(tracked_data, indent=2, ensure_ascii=False)
+    snapshot_content = template.format(
+        **metadata,
+        tracked_fields=tracked_json,
+    )
+    new_file_path = Path(comparisons_folder / f"{record['set_id']}_{record['id']}_{product_id}")
+    new_file_path.mkdir(parents=True, exist_ok=True)
+    new_file_path = new_file_path / f"{record['set_id']}_{record['id']}_{product_id}.md"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    new_file_path.write_text(snapshot_content, encoding="utf-8")
+    return new_file_path

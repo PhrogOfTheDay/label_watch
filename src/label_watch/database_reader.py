@@ -68,7 +68,7 @@ def initialize_db() -> None:
         SELECT 
             'default_drug_info', 
             ARRAY[
-                'boxed_warning', 'contraindications', 'warnings_and_precautions',
+                'boxed_warning', 'contraindications', 'warnings_and_cautions',
                 'warnings', 'adverse_reactions', 'drug_interactions',
                 'recent_major_changes', 'indications_and_usage',
                 'dosage_and_administration', 'dosage_forms_and_strengths',
@@ -571,19 +571,6 @@ def get_drug_monitored_sections(
 ) -> list[str]:
     drug = get_tracked_drug(set_id=set_id, product_id=product_id)
 
-    if drug:
-        cols = drug.get("monitored_sections")
-        query = f"""
-        SELECT {", ".join(cols)}
-        FROM read_csv_auto(
-            '{csv_path.as_posix()}',
-            all_varchar=true
-        )
-        where {f"set_id:{set_id} AND " if set_id else ""}{f"product_id = {product_id} AND " if product_id else ""}{f"brand_name = '{drug.get('brand_name')}' AND " if drug.get("brand_name") else ""}{f"generic_name = '{drug.get('generic_name')}' AND " if drug.get("generic_name") else ""}{f"manufacturer_name = '{drug.get('manufacturer_name')}' AND " if drug.get("manufacturer_name") else ""}{f"dosage_form = '{drug.get('dosage_form')}'" if drug.get("dosage_form") else ""}
-        """
-        query_result = con.execute(query).fetchone()
-        pass
-
     if drug and drug.get("monitored_sections"):
         return drug["monitored_sections"]
 
@@ -594,7 +581,7 @@ def get_drug_monitored_sections(
     return [
         "boxed_warning",
         "contraindications",
-        "warnings_and_precautions",
+        "warnings_and_cautions",
         "warnings",
         "adverse_reactions",
         "drug_interactions",
@@ -622,6 +609,22 @@ def get_available_fields() -> list[str]:
     ]
     list_of_cols = [col for col in list_of_cols if col not in excluced_cols]
     return list_of_cols
+
+
+def fetch_tracked_field_values(set_id: str, fields: list[str]) -> dict:
+    """Query the CSV for specific field values of a drug by set_id."""
+    safe_cols = ", ".join(f'"{f}"' for f in fields)
+    csv_sql = csv_path.as_posix().replace("'", "''")
+    query = f"""
+    SELECT {safe_cols}
+    FROM read_csv_auto('{csv_sql}', all_varchar=true)
+    WHERE set_id = ?
+    LIMIT 1
+    """
+    row = con.execute(query, [set_id]).fetchone()
+    if row:
+        return dict(zip(fields, row))
+    return {f: None for f in fields}
 
 
 def get_tracked_drugs(set_ids: list[str] = None, product_ids: list[int] = None) -> list[dict]:
