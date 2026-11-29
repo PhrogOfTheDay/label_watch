@@ -190,7 +190,9 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 
-src/data/
+~/src/data/
 *.duckdb
 *.duckdb.wal
 *.duckdb.tmp/
+
+*.ini

@@ -12,7 +12,7 @@ cwd = Path(__file__).resolve().parent
 ZIPPED_DATA_DIR = cwd / "json"
 FINAL_CSV_PATH = cwd / "final" / "final_dataset.csv"
 DOWNLOAD_URL = "https://api.fda.gov/download.json"
-ENDPOINT = "label"  # Change to "event", "ndc", etc. if needed.
+ENDPOINT = "label"  # u can change this between "event", "ndc", etc to change the target from where u fetch the data from
 BATCH_SIZE = 500
 
 
@@ -97,9 +97,6 @@ def create_csv_from_json(zip_files: list[Path], csv_path: Path = FINAL_CSV_PATH)
     columns = sorted(columns)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = csv_path.with_suffix(".csv.part")
-
-    # Second pass: align each batch to the same header and append to the CSV.
-    # Write to a temporary file so an interrupted run cannot ruin an existing CSV.
     rows_written = 0
     try:
         with temp_path.open("w", encoding="utf-8", newline="") as file:

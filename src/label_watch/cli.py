@@ -16,6 +16,7 @@ from label_watch.database_reader import (
     read_dosage_forms,
     read_records,
 )
+from label_watch.file_handler import createNewFileUsingProductIds
 from label_watch.gui import renderGrid
 
 app = typer.Typer(no_args_is_help=True)
@@ -89,7 +90,11 @@ def select_labels_phase2(
         typer.echo(
             "Only one set id matching your query was found, moving to automatically add it to tracked set ids"
         )
-        add_tracked_drug(record=returned_records[0])
+        createNewFileUsingProductIds([add_tracked_drug(record=returned_records[0])]
+                                     )
+        typer.echo(
+            "Added to set ids to monitor and created a snapshot for the current version of the label"
+        )
         return
 
     available_dosage_forms = read_dosage_forms(returned_records)
@@ -174,11 +179,11 @@ def start():
             "1. Add new labels to monitor",
             "2. Check for changes in monitored labels",
             "3. View monitored labels",
-            "5. Refresh Internal Database (Reccomended on a weekly basis)",
             "4. Go to options",
+            "5. Refresh Internal Database (Reccomended on a weekly basis)",
             "5. Exit",
         ],
-    )[0:1]
+    ).execute()[0:1]
     if choice == "1":
         select_labels()
     elif choice == "2":
@@ -186,4 +191,4 @@ def start():
 
 
 if __name__ == "__main__":
-    select_labels()
+    start()

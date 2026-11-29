@@ -3,8 +3,6 @@ from models.url_param_class import URL_Params
 import pandas as pd
 import requests
 
-from label_watch.util import createTypeAdapter
-
 
 def fetch_records(
     brand_name: str | None = None,
@@ -47,8 +45,6 @@ def fetch_records(
     response = requests.get(url, params=params, timeout=timeout)
     if response.status_code != 200:
         raise Exception(f"Failed to fetch records: {response.status_code} - {response.text}")
-
-    type_adapter = createTypeAdapter(OpenFDAResponse)
 
     json_data = response.json()
 

@@ -3,73 +3,77 @@ from collections.abc import Callable
 from nicegui import ui
 import pandas as pd
 
-from label_watch.database_reader import get_available_fields
+from label_watch.database_reader import (
+    get_available_fields,
+    get_drug_monitored_sections,
+    get_tracked_drugs,
+)
+from label_watch.file_handler import createNewFileUsingProductIds
 
 
 async def add_new_option() -> None:
-    with ui.dialog() as new_option_dialog:
-        with ui.card().classes("min-w-[28rem]"):
-            ui.label("Create New Option").classes("text-xl font-bold mb-1")
+    with ui.dialog() as new_option_dialog, ui.card().classes("min-w-[28rem]"):
+        ui.label("Create New Option").classes("text-xl font-bold mb-1")
 
-            ui.label(
-                "Choose a name and select the fields you want to monitor for changes."
-            ).classes("text-sm text-gray-500 mb-3")
+        ui.label("Choose a name and select the fields you want to monitor for changes.").classes(
+            "text-sm text-gray-500 mb-3"
+        )
 
-            option_name = ui.input(
-                "Option Name",
-                placeholder="Enter a name for the new option",
-            ).classes("w-full")
+        option_name = ui.input(
+            "Option Name",
+            placeholder="Enter a name for the new option",
+        ).classes("w-full")
 
-            selection = (
-                ui.select(
-                    options=get_available_fields(),
-                    label="Select sections to monitor",
-                    multiple=True,
-                    with_input=True,
-                    value=[],
+        selection = (
+            ui.select(
+                options=get_available_fields(),
+                label="Select sections to monitor",
+                multiple=True,
+                with_input=True,
+                value=[],
+            )
+            .props("use-chips")
+            .classes("w-full")
+        )
+
+        def on_create_option() -> None:
+            name = (option_name.value or "").strip()
+            selected_fields = list(selection.value or [])
+
+            if not name:
+                ui.notify(
+                    "Please enter an option name.",
+                    type="warning",
                 )
-                .props("use-chips")
-                .classes("w-full")
+                return
+
+            if not selected_fields:
+                ui.notify(
+                    "Please select at least one field.",
+                    type="warning",
+                )
+                return
+
+            print("Option name:", name)
+            print("Selected fields:", selected_fields)
+
+            new_option_dialog.close()
+
+            ui.notify(
+                "Option values collected (not saved yet).",
+                type="info",
             )
 
-            def on_create_option() -> None:
-                name = (option_name.value or "").strip()
-                selected_fields = list(selection.value or [])
+        with ui.row().classes("gap-2 mt-4"):
+            ui.button(
+                "Confirm",
+                on_click=on_create_option,
+            )
 
-                if not name:
-                    ui.notify(
-                        "Please enter an option name.",
-                        type="warning",
-                    )
-                    return
-
-                if not selected_fields:
-                    ui.notify(
-                        "Please select at least one field.",
-                        type="warning",
-                    )
-                    return
-
-                print("Option name:", name)
-                print("Selected fields:", selected_fields)
-
-                new_option_dialog.close()
-
-                ui.notify(
-                    "Option values collected (not saved yet).",
-                    type="info",
-                )
-
-            with ui.row().classes("gap-2 mt-4"):
-                ui.button(
-                    "Confirm",
-                    on_click=on_create_option,
-                )
-
-                ui.button(
-                    "Cancel",
-                    on_click=new_option_dialog.close,
-                ).props("flat")
+            ui.button(
+                "Cancel",
+                on_click=new_option_dialog.close,
+            ).props("flat")
 
     new_option_dialog.open()
 
@@ -151,6 +155,8 @@ async def show_selected(
                     selected_set_ids,
                     selected_option_ids,
                 )
+                createNewFileUsingProductIds(product_ids)
+
             except Exception as exc:
                 ui.notify(
                     f"Failed to save drugs: {exc}",
@@ -161,7 +167,7 @@ async def show_selected(
             tracking_dialog.close()
 
             ui.notify(
-                f"Successfully tracked {len(product_ids)} drug(s).",
+                f"Successfully tracked {len(product_ids)} drug(s). Snapshots created !",
                 type="positive",
             )
 
@@ -185,9 +191,7 @@ async def show_selected(
 
 
 def renderGrid(
-    df: pd.DataFrame,
-    save_selected: Callable,
-    get_options: Callable,
+    df: pd.DataFrame, save_selected: Callable, get_options: Callable, create_snapshots: Callable
 ) -> None:
 
     @ui.page("/")

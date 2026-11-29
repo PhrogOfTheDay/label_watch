@@ -1,14 +1,11 @@
 import json
 from pathlib import Path
 
-from config.config import data_dir, duckdb_path, csv_path
+from config.config import csv_path, data_dir, duckdb_path
 import duckdb
 import typer
 
-
-if not duckdb_path.exists() and Path("fda.duckdb").resolve().exists():
-    duckdb_path = Path("fda.duckdb").resolve()
-con = duckdb.connect(duckdb_path.as_posix())
+con = None
 
 
 def build_dataset_cache() -> None:
@@ -95,7 +92,8 @@ def initialize_db() -> None:
             product_type VARCHAR,
             product_ndc VARCHAR,
             package_ndc VARCHAR,
-            effective_time VARCHAR
+            effective_time VARCHAR,
+            tracked_info JSON
         );
         """
     )
@@ -109,7 +107,14 @@ def initialize_db() -> None:
         """
     )
     build_dataset_cache()
-    typer.echo("Database initialized successfully :)")
+
+
+if not duckdb_path.exists():
+    duckdb_path = Path("fda.duckdb").resolve()
+    con = duckdb.connect(duckdb_path.as_posix())
+    typer.echo(f"Created new DuckDB database at: {duckdb_path}")
+    initialize_db()
+    typer.echo("Database initialized successfully, cache has been built !")
 
 
 def _parse_list_str(val: str | None) -> list[str]:
@@ -484,9 +489,34 @@ def get_tracked_drug(
     for drug in all_tracked:
         if set_id and drug["set_id"] == set_id:
             return drug
-        if product_id and drug["product_id"] == product_id:
+        if product_id and int(drug["product_id"]) == product_id:
             return drug
     return None
+
+
+def get_tracked_drug_metadata(
+    set_id: str | None = None,
+    product_id: int | None = None,
+) -> dict | None:
+    columns = [
+        "set_id",
+        "generic_name",
+        "brand_name",
+        "product_id",
+        "id",
+        "version",
+        "effectiveTime",
+        "fetched_at",
+    ]
+    if set_id is None and product_id is None:
+        raise ValueError("Either set_id or product_id must be provided.")
+
+    if set_id is None:
+        drug = get_tracked_drug(product_id=product_id)
+        return {col: drug.get(col) for col in columns}
+    else:
+        drug = get_tracked_drug(set_id=set_id)
+        return {col: drug.get(col) for col in columns}
 
 
 def read_tracked_set_ids() -> list[str]:
@@ -540,6 +570,20 @@ def get_drug_monitored_sections(
     product_id: int | None = None,
 ) -> list[str]:
     drug = get_tracked_drug(set_id=set_id, product_id=product_id)
+
+    if drug:
+        cols = drug.get("monitored_sections")
+        query = f"""
+        SELECT {", ".join(cols)}
+        FROM read_csv_auto(
+            '{csv_path.as_posix()}',
+            all_varchar=true
+        )
+        where {f"set_id:{set_id} AND " if set_id else ""}{f"product_id = {product_id} AND " if product_id else ""}{f"brand_name = '{drug.get('brand_name')}' AND " if drug.get("brand_name") else ""}{f"generic_name = '{drug.get('generic_name')}' AND " if drug.get("generic_name") else ""}{f"manufacturer_name = '{drug.get('manufacturer_name')}' AND " if drug.get("manufacturer_name") else ""}{f"dosage_form = '{drug.get('dosage_form')}'" if drug.get("dosage_form") else ""}
+        """
+        query_result = con.execute(query).fetchone()
+        pass
+
     if drug and drug.get("monitored_sections"):
         return drug["monitored_sections"]
 
@@ -578,3 +622,18 @@ def get_available_fields() -> list[str]:
     ]
     list_of_cols = [col for col in list_of_cols if col not in excluced_cols]
     return list_of_cols
+
+
+def get_tracked_drugs(set_ids: list[str] = None, product_ids: list[int] = None) -> list[dict]:
+    tracked_drugs = []
+    if set_ids:
+        for set_id in set_ids:
+            drug = get_tracked_drug(set_id=set_id, product_id=None)
+            if drug:
+                tracked_drugs.append(drug)
+    if product_ids:
+        for product_id in product_ids:
+            drug = get_tracked_drug(set_id=None, product_id=product_id)
+            if drug:
+                tracked_drugs.append(drug)
+    return tracked_drugs
