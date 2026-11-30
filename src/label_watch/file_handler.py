@@ -3,7 +3,7 @@ from sqlite3 import Time
 from zipfile import Path
 from datetime import datetime
 
-from config.config import comparisons_folder
+from config.config import comparisons_folder, snapshot_template
 from label_watch.database_reader import get_drug_monitored_sections, get_tracked_drugs
 
 comp_folder_path = comparisons_folder
@@ -40,14 +40,13 @@ def createNewFile(
     fetched_at: str,
     trackedFieldsAndValues: dict,
 ):
-    new_file_path = Path(
-        comp_folder_path
-        / f"{set_id}_{generic_name}_{brand_name}_{product_id}"
-        / f"{set_id}_{generic_name}_{brand_name}_{product_id}_{fetched_at}.json"
-    )
+    new_file_path = comp_folder_path / f"{set_id}_{generic_name}_{brand_name}_{product_id}"
     new_file_path.mkdir(parents=True, exist_ok=True)
+    new_file_path = (
+        new_file_path / f"{set_id}_{generic_name}_{brand_name}_{product_id}_{fetched_at}.json"
+    )
 
-    template = Path("templates/snapshot.md").read_text(encoding="utf-8")
+    template = Path(snapshot_template).read_text(encoding="utf-8")
 
     metadata = constructMetaDataIntoJson(
         set_id, generic_name, brand_name, product_id, id, effectiveTime, fetched_at

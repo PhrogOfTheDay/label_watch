@@ -1,5 +1,5 @@
-import json
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 
 from config.config import comparisons_folder, snapshot_template

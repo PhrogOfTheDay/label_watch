@@ -4,6 +4,7 @@ from nicegui import ui
 import pandas as pd
 
 from label_watch.database_reader import (
+    create_option,
     get_available_fields,
     get_drug_monitored_sections,
     get_tracked_drugs,
@@ -53,13 +54,10 @@ async def add_new_option() -> None:
                 )
                 return
 
-            print("Option name:", name)
-            print("Selected fields:", selected_fields)
-
-            new_option_dialog.close()
+            create_option(name, selected_fields)
 
             ui.notify(
-                "Option values collected (not saved yet).",
+                "Option values collected and successfully saved. You can now select this option when tracking drugs.",
                 type="info",
             )
 
