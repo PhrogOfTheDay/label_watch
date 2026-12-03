@@ -43,6 +43,7 @@ def generate_snapshot(record: dict, tracked_data: dict, product_id: int) -> Path
         **metadata,
         tracked_fields=tracked_json,
     )
+
     folder_name = f"{set_id}_{doc_id}_{product_id}"
     folder_path = comparisons_folder / folder_name
     folder_path.mkdir(parents=True, exist_ok=True)
@@ -91,4 +92,3 @@ def create_snapshots_for_product_ids(product_ids: list[int]) -> list[Path]:
         created_paths.append(snap_path)
 
     return created_paths
-
