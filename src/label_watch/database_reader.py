@@ -93,8 +93,12 @@ def initialize_db() -> None:
             product_ndc VARCHAR,
             package_ndc VARCHAR,
             effective_time VARCHAR,
-            tracked_info JSON
+            tracked_info JSON,
+            id VARCHAR,
+            version VARCHAR
         );
+        ALTER TABLE tracked_drugs ADD COLUMN IF NOT EXISTS id VARCHAR;
+        ALTER TABLE tracked_drugs ADD COLUMN IF NOT EXISTS version VARCHAR;
         """
     )
     con.execute(
@@ -109,12 +113,15 @@ def initialize_db() -> None:
     build_dataset_cache()
 
 
-if not duckdb_path.exists():
-    duckdb_path = Path("fda.duckdb").resolve()
+if con is None:
+    db_existed = duckdb_path.exists()
     con = duckdb.connect(duckdb_path.as_posix())
-    typer.echo(f"Created new DuckDB database at: {duckdb_path}")
-    initialize_db()
-    typer.echo("Database initialized successfully, cache has been built !")
+    if not db_existed:
+        typer.echo(f"Created new DuckDB database at: {duckdb_path}")
+        initialize_db()
+        typer.echo("Database initialized successfully, cache has been built !")
+    else:
+        initialize_db()
 
 
 def _parse_list_str(val: str | None) -> list[str]:
@@ -340,15 +347,38 @@ def add_tracked_drug(
     product_ndc = _format_str_val(openfda.get("product_ndc") or rec_dict.get("product_ndc"))
     package_ndc = _format_str_val(openfda.get("package_ndc") or rec_dict.get("package_ndc"))
     effective_time = _format_str_val(rec_dict.get("effective_time"))
+    doc_id = _format_str_val(rec_dict.get("id"))
+    version = _format_str_val(rec_dict.get("version"))
+
+    if not doc_id or not version or not effective_time:
+        cache_row = con.execute(
+            "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
+            [target_set_id],
+        ).fetchone()
+        if cache_row:
+            doc_id = doc_id or cache_row[0]
+            version = version or cache_row[1]
+            effective_time = effective_time or cache_row[2]
 
     upsert_query = """    
     INSERT INTO tracked_drugs (
         set_id, brand_name, generic_name, manufacturer_name,
         dosage_form, route, product_type, product_ndc,
-        package_ndc, effective_time
+        package_ndc, effective_time, id, version
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT (set_id) DO NOTHING
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (set_id) DO UPDATE SET
+        brand_name = EXCLUDED.brand_name,
+        generic_name = EXCLUDED.generic_name,
+        manufacturer_name = EXCLUDED.manufacturer_name,
+        dosage_form = EXCLUDED.dosage_form,
+        route = EXCLUDED.route,
+        product_type = EXCLUDED.product_type,
+        product_ndc = EXCLUDED.product_ndc,
+        package_ndc = EXCLUDED.package_ndc,
+        effective_time = COALESCE(EXCLUDED.effective_time, tracked_drugs.effective_time),
+        id = COALESCE(EXCLUDED.id, tracked_drugs.id),
+        version = COALESCE(EXCLUDED.version, tracked_drugs.version)
     RETURNING product_id
     """
     res = con.execute(
@@ -364,6 +394,8 @@ def add_tracked_drug(
             product_ndc,
             package_ndc,
             effective_time,
+            doc_id,
+            version,
         ],
     ).fetchone()
     if res is not None:
@@ -387,7 +419,57 @@ def add_tracked_drug(
         if opt:
             link_drug_option(product_id=product_id, option_id=opt["id"])
 
+    # Retrieve monitored sections and fetch initial tracked data
+    monitored_fields = get_drug_monitored_sections(set_id=target_set_id, product_id=product_id)
+    initial_tracked_data = fetch_tracked_field_values(target_set_id, monitored_fields)
+    update_tracked_drug(
+        product_id=product_id,
+        tracked_info=initial_tracked_data,
+        effective_time=effective_time,
+        id=doc_id,
+        version=version,
+    )
+
+    # Automatically generate initial snapshot for newly tracked drug
+    record_for_snap = rec_dict if rec_dict else (read_record_by_set_id(target_set_id) or {})
+    snap_record = dict(record_for_snap)
+    snap_record["set_id"] = target_set_id
+    snap_record["id"] = doc_id
+    snap_record["version"] = version
+    snap_record["effective_time"] = effective_time
+    if "openfda" not in snap_record:
+        snap_record["openfda"] = {
+            "brand_name": [brand_name] if brand_name else [],
+            "generic_name": [generic_name] if generic_name else [],
+            "manufacturer_name": [manufacturer_name] if manufacturer_name else [],
+        }
+    try:
+        from label_watch.snapshots import generate_snapshot
+
+        generate_snapshot(snap_record, initial_tracked_data, product_id=product_id)
+    except Exception as exc:
+        print(f"Warning: could not generate snapshot for {target_set_id}: {exc}")
+
     return product_id
+
+
+def update_tracked_drug(
+    product_id: int,
+    tracked_info: dict,
+    effective_time: str | None = None,
+    id: str | None = None,
+    version: str | None = None,
+) -> None:
+    tracked_json = json.dumps(tracked_info, ensure_ascii=False)
+    query = """
+    UPDATE tracked_drugs
+    SET tracked_info = ?,
+        effective_time = COALESCE(?, effective_time),
+        id = COALESCE(?, id),
+        version = COALESCE(?, version)
+    WHERE product_id = ?
+    """
+    con.execute(query, [tracked_json, effective_time, id, version, product_id])
 
 
 def add_tracked_drugs(
@@ -442,7 +524,10 @@ def read_tracked_drugs() -> list[dict]:
         d.effective_time,
         o.id AS option_id,
         o.name AS option_name,
-        o.list_of_options
+        o.list_of_options,
+        d.tracked_info,
+        d.id,
+        d.version
     FROM tracked_drugs d
     LEFT JOIN options_drugs od ON d.product_id = od.product_id
     LEFT JOIN options o ON od.option_id = o.id
@@ -453,6 +538,31 @@ def read_tracked_drugs() -> list[dict]:
     for r in rows:
         pid = r[0]
         if pid not in drugs_map:
+            raw_info = r[14]
+            tracked_info = None
+            if raw_info:
+                if isinstance(raw_info, dict):
+                    tracked_info = raw_info
+                else:
+                    try:
+                        tracked_info = json.loads(raw_info)
+                    except Exception:
+                        tracked_info = None
+
+            doc_id = r[15]
+            version = r[16]
+            effective_time = r[10]
+
+            if not doc_id or not version:
+                cache_row = con.execute(
+                    "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
+                    [r[1]],
+                ).fetchone()
+                if cache_row:
+                    doc_id = doc_id or cache_row[0]
+                    version = version or cache_row[1]
+                    effective_time = effective_time or cache_row[2]
+
             drugs_map[pid] = {
                 "product_id": r[0],
                 "set_id": r[1],
@@ -464,7 +574,10 @@ def read_tracked_drugs() -> list[dict]:
                 "product_type": r[7],
                 "product_ndc": r[8],
                 "package_ndc": r[9],
-                "effective_time": r[10],
+                "effective_time": effective_time,
+                "tracked_info": tracked_info,
+                "id": doc_id,
+                "version": version,
                 "options": [],
                 "monitored_sections": [],
             }
@@ -612,7 +725,34 @@ def get_available_fields() -> list[str]:
 
 
 def fetch_tracked_field_values(set_id: str, fields: list[str]) -> dict:
-    """Query the CSV for specific field values of a drug by set_id."""
+    """Query openFDA (fast) or the CSV dataset for specific field values of a drug by set_id."""
+    try:
+        import requests
+
+        resp = requests.get(
+            "https://api.fda.gov/drug/label.json",
+            params={"search": f'set_id:"{set_id}"', "limit": 1},
+            timeout=3,
+        )
+        if resp.status_code == 200:
+            results = resp.json().get("results", [])
+            if results:
+                rec = results[0]
+                openfda = rec.get("openfda", {}) if isinstance(rec.get("openfda"), dict) else {}
+                data = {}
+                for f in fields:
+                    if f in rec:
+                        data[f] = rec[f]
+                    elif f.startswith("openfda.") and f.split(".", 1)[1] in openfda:
+                        data[f] = openfda[f.split(".", 1)[1]]
+                    elif f in openfda:
+                        data[f] = openfda[f]
+                    else:
+                        data[f] = None
+                return data
+    except Exception:
+        pass
+
     safe_cols = ", ".join(f'"{f}"' for f in fields)
     csv_sql = csv_path.as_posix().replace("'", "''")
     query = f"""

@@ -1,11 +1,11 @@
 from typing import Annotated
 
-
 from InquirerPy import inquirer
 import pandas as pd
 import questionary
 import typer
 
+from label_watch.compare import run_comparisons
 from label_watch.database_reader import (
     add_tracked_drug,
     add_tracked_drugs,
@@ -120,10 +120,8 @@ def select_labels_phase2(
             option_id = selected_option["id"]
             tracked_fields = selected_option["list_of_options"]
 
-        # Save drug with the chosen option
         product_id = add_tracked_drug(record=record, option_ids=[option_id])
 
-        # Fetch actual field values from the CSV and generate snapshot
         tracked_data = fetch_tracked_field_values(record["set_id"], tracked_fields)
         snapshot_path = generate_snapshot(record, tracked_data, product_id=product_id)
         typer.echo(f"Snapshot created at {snapshot_path}")
@@ -206,6 +204,14 @@ def add_labels_to_monitor(
     """
 
 
+@app.command(name="compare")
+def compare_labels():
+    """
+    Check for changes in monitored labels by polling openFDA and generating comparison reports
+    """
+    run_comparisons()
+
+
 def start():
     typer.echo("Welcome to LabelWatch !")
     typer.echo("This application was designed to assist in helping you monitor drug label changes")
@@ -224,7 +230,7 @@ def start():
     if choice == "1":
         select_labels()
     elif choice == "2":
-        typer.echo("Checking for changes in monitored labels...")
+        run_comparisons()
 
 
 if __name__ == "__main__":

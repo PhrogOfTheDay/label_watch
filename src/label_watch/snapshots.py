@@ -5,18 +5,36 @@ from pathlib import Path
 from config.config import comparisons_folder, snapshot_template
 
 
+def _to_str(val) -> str:
+    if isinstance(val, list):
+        return ", ".join(str(x) for x in val if x is not None and str(x).strip())
+    return str(val or "")
+
+
 def generate_snapshot(record: dict, tracked_data: dict, product_id: int) -> Path:
     template = snapshot_template.read_text(encoding="utf-8")
-    openfda = record.get("openfda", {})
+    openfda = record.get("openfda", {}) if isinstance(record.get("openfda"), dict) else {}
+
+    brand_name = _to_str(openfda.get("brand_name")) or _to_str(record.get("brand_name"))
+    generic_name = _to_str(openfda.get("generic_name")) or _to_str(record.get("generic_name"))
+    manufacturer_name = (
+        _to_str(openfda.get("manufacturer_name"))
+        or _to_str(record.get("manufacturer_name"))
+        or _to_str(record.get("manufacturer"))
+    )
+    set_id = str(record.get("set_id") or "")
+    doc_id = str(record.get("id") or "unknown")
+    version = str(record.get("version") or "")
+    effective_time = str(record.get("effective_time") or "")
 
     metadata = {
-        "brand_name": ", ".join(openfda.get("brand_name", [])),
-        "generic_name": ", ".join(openfda.get("generic_name", [])),
-        "manufacturer_name": ", ".join(openfda.get("manufacturer_name", [])),
-        "set_id": record.get("set_id", ""),
-        "id": record.get("id", ""),
-        "version": record.get("version", ""),
-        "effective_time": record.get("effective_time", ""),
+        "brand_name": brand_name,
+        "generic_name": generic_name,
+        "manufacturer_name": manufacturer_name,
+        "set_id": set_id,
+        "id": doc_id,
+        "version": version,
+        "effective_time": effective_time,
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
     }
 
@@ -25,9 +43,52 @@ def generate_snapshot(record: dict, tracked_data: dict, product_id: int) -> Path
         **metadata,
         tracked_fields=tracked_json,
     )
-    new_file_path = Path(comparisons_folder / f"{record['set_id']}_{record['id']}_{product_id}")
-    new_file_path.mkdir(parents=True, exist_ok=True)
-    new_file_path = new_file_path / f"{record['set_id']}_{record['id']}_{product_id}.md"
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    new_file_path.write_text(snapshot_content, encoding="utf-8")
-    return new_file_path
+    folder_name = f"{set_id}_{doc_id}_{product_id}"
+    folder_path = comparisons_folder / folder_name
+    folder_path.mkdir(parents=True, exist_ok=True)
+    snapshot_file = folder_path / f"{folder_name}.md"
+    snapshot_file.write_text(snapshot_content, encoding="utf-8")
+    return snapshot_file
+
+
+def create_snapshots_for_product_ids(product_ids: list[int]) -> list[Path]:
+    from label_watch.database_reader import (
+        fetch_tracked_field_values,
+        get_drug_monitored_sections,
+        get_tracked_drug,
+        read_record_by_set_id,
+        update_tracked_drug,
+    )
+
+    created_paths = []
+    for pid in product_ids:
+        drug = get_tracked_drug(product_id=pid)
+        if not drug:
+            continue
+        set_id = drug["set_id"]
+        monitored_fields = get_drug_monitored_sections(product_id=pid)
+        tracked_data = fetch_tracked_field_values(set_id, monitored_fields)
+
+        record = read_record_by_set_id(set_id) or drug
+        doc_id = record.get("id") or drug.get("id") or "unknown"
+        version = record.get("version") or drug.get("version") or ""
+        effective_time = record.get("effective_time") or drug.get("effective_time") or ""
+
+        update_tracked_drug(
+            product_id=pid,
+            tracked_info=tracked_data,
+            effective_time=effective_time,
+            id=doc_id,
+            version=version,
+        )
+
+        record_with_id = dict(record)
+        record_with_id["id"] = doc_id
+        record_with_id["version"] = version
+        record_with_id["effective_time"] = effective_time
+
+        snap_path = generate_snapshot(record_with_id, tracked_data, product_id=pid)
+        created_paths.append(snap_path)
+
+    return created_paths
+

@@ -6,7 +6,7 @@ db_path = duckdb_path.resolve()
 con = duckdb.connect(str(db_path), read_only=True)
 
 df = con.execute(f"""
-SELECT * from options_drugs 
+SELECT * from tracked_drugs 
 """).fetchdf()
 print(df)
 con.close()
