@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 from pathlib import Path
 
@@ -5,10 +6,43 @@ from config.config import csv_path, data_dir, duckdb_path
 import duckdb
 import typer
 
-con = None
+_db_initialized = False
 
 
-def build_dataset_cache() -> None:
+@contextmanager
+def get_connection(write: bool = False):
+    """Yield a short-lived DuckDB connection and checkpoint writes on exit."""
+    ensure_initialized()
+    con = duckdb.connect(duckdb_path.as_posix(), read_only=not write)
+    try:
+        yield con
+        if write:
+            con.execute("CHECKPOINT")
+    finally:
+        con.close()
+
+
+def ensure_initialized() -> None:
+    """Initialize database schema and dataset cache once per process."""
+    global _db_initialized
+    if _db_initialized:
+        return
+    _db_initialized = True
+    db_existed = duckdb_path.exists()
+    duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect(duckdb_path.as_posix())
+    try:
+        if not db_existed:
+            typer.echo(f"Created new DuckDB database at: {duckdb_path}")
+        initialize_db(con)
+        con.execute("CHECKPOINT")
+        if not db_existed:
+            typer.echo("Database initialized successfully, cache has been built !")
+    finally:
+        con.close()
+
+
+def build_dataset_cache(con: duckdb.DuckDBPyConnection) -> None:
     if not csv_path.is_file():
         raise FileNotFoundError(f"FDA dataset not found: {csv_path}")
 
@@ -20,10 +54,6 @@ def build_dataset_cache() -> None:
     """).fetchone()
 
     if existing:
-        print(
-            "final_dataset_cache already exists. Skipping import.",
-            flush=True,
-        )
         return
 
     csv_sql = csv_path.as_posix().replace("'", "''")
@@ -50,7 +80,7 @@ def build_dataset_cache() -> None:
     """)
 
 
-def initialize_db() -> None:
+def initialize_db(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(
         """
         CREATE SEQUENCE IF NOT EXISTS option_id_seq START 1;
@@ -104,24 +134,38 @@ def initialize_db() -> None:
     con.execute(
         """
         CREATE TABLE IF NOT EXISTS options_drugs (
-            option_id INTEGER REFERENCES options(id),
-            product_id INTEGER REFERENCES tracked_drugs(product_id),
+            option_id INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
             PRIMARY KEY (option_id, product_id)
         );
         """
     )
-    build_dataset_cache()
-
-
-if con is None:
-    db_existed = duckdb_path.exists()
-    con = duckdb.connect(duckdb_path.as_posix())
-    if not db_existed:
-        typer.echo(f"Created new DuckDB database at: {duckdb_path}")
-        initialize_db()
-        typer.echo("Database initialized successfully, cache has been built !")
-    else:
-        initialize_db()
+    # DuckDB implements UPDATE as DELETE+INSERT, which fails when another table
+    # holds a FOREIGN KEY reference to tracked_drugs or options. Migrate legacy
+    # options_drugs tables that still carry FK constraints while preserving rows.
+    has_fk = con.execute(
+        """
+        SELECT 1
+        FROM duckdb_constraints()
+        WHERE table_name = 'options_drugs'
+          AND constraint_type = 'FOREIGN KEY'
+        LIMIT 1
+        """
+    ).fetchone()
+    if has_fk:
+        con.execute(
+            """
+            CREATE TABLE options_drugs_new (
+                option_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                PRIMARY KEY (option_id, product_id)
+            );
+            INSERT INTO options_drugs_new SELECT option_id, product_id FROM options_drugs;
+            DROP TABLE options_drugs;
+            ALTER TABLE options_drugs_new RENAME TO options_drugs;
+            """
+        )
+    build_dataset_cache(con)
 
 
 def _parse_list_str(val: str | None) -> list[str]:
@@ -150,7 +194,8 @@ def _format_str_val(val: str | list[str] | None) -> str | None:
 
 def read_all_brand_names() -> list[str]:
     query = 'SELECT DISTINCT "openfda.brand_name" from final_dataset_cache WHERE "openfda.brand_name" IS NOT NULL'
-    result = con.execute(query).fetchall()
+    with get_connection() as con:
+        result = con.execute(query).fetchall()
     names = set()
     for row in result:
         for name in _parse_list_str(row[0]):
@@ -161,7 +206,8 @@ def read_all_brand_names() -> list[str]:
 
 def read_all_generic_names() -> list[str]:
     query = 'SELECT DISTINCT "openfda.generic_name" from final_dataset_cache WHERE "openfda.generic_name" IS NOT NULL'
-    result = con.execute(query).fetchall()
+    with get_connection() as con:
+        result = con.execute(query).fetchall()
     names = set()
     for row in result:
         for name in _parse_list_str(row[0]):
@@ -185,7 +231,8 @@ def read_all_manufacturers(
 
     where_clause = " AND ".join(conditions)
     query = f'SELECT DISTINCT "openfda.manufacturer_name" from final_dataset_cache WHERE {where_clause}'
-    result = con.execute(query, params).fetchall()
+    with get_connection() as con:
+        result = con.execute(query, params).fetchall()
     manufacturers = set()
     for row in result:
         for m in _parse_list_str(row[0]):
@@ -233,7 +280,8 @@ def read_records(
     from final_dataset_cache
     {where_clause}
     """
-    rows = con.execute(query, params).fetchall()
+    with get_connection() as con:
+        rows = con.execute(query, params).fetchall()
     records = []
     for r in rows:
         routes = _parse_list_str(r[9])
@@ -279,7 +327,8 @@ def read_dosage_forms(records_or_ndcs: list[dict] | list[str]) -> list[str]:
                     forms.add(df)
         elif isinstance(item, str):
             query = 'SELECT DISTINCT "openfda.route" from final_dataset_cache WHERE "openfda.product_ndc" ILIKE ?'
-            res = con.execute(query, [f"%{item}%"]).fetchall()
+            with get_connection() as con:
+                res = con.execute(query, [f"%{item}%"]).fetchall()
             for r in res:
                 for route in _parse_list_str(r[0]):
                     if route:
@@ -351,10 +400,11 @@ def add_tracked_drug(
     version = _format_str_val(rec_dict.get("version"))
 
     if not doc_id or not version or not effective_time:
-        cache_row = con.execute(
-            "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
-            [target_set_id],
-        ).fetchone()
+        with get_connection() as con:
+            cache_row = con.execute(
+                "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
+                [target_set_id],
+            ).fetchone()
         if cache_row:
             doc_id = doc_id or cache_row[0]
             version = version or cache_row[1]
@@ -381,35 +431,36 @@ def add_tracked_drug(
         version = COALESCE(EXCLUDED.version, tracked_drugs.version)
     RETURNING product_id
     """
-    res = con.execute(
-        upsert_query,
-        [
-            target_set_id,
-            brand_name,
-            generic_name,
-            manufacturer_name,
-            dosage_form,
-            route,
-            product_type,
-            product_ndc,
-            package_ndc,
-            effective_time,
-            doc_id,
-            version,
-        ],
-    ).fetchone()
-    if res is not None:
-        product_id = res[0]
-    else:
-        existing = con.execute(
-            "SELECT product_id FROM tracked_drugs WHERE set_id = ?",
-            [target_set_id],
+    with get_connection(write=True) as con:
+        res = con.execute(
+            upsert_query,
+            [
+                target_set_id,
+                brand_name,
+                generic_name,
+                manufacturer_name,
+                dosage_form,
+                route,
+                product_type,
+                product_ndc,
+                package_ndc,
+                effective_time,
+                doc_id,
+                version,
+            ],
         ).fetchone()
+        if res is not None:
+            product_id = res[0]
+        else:
+            existing = con.execute(
+                "SELECT product_id FROM tracked_drugs WHERE set_id = ?",
+                [target_set_id],
+            ).fetchone()
 
-        if existing is None:
-            raise RuntimeError(f"Unable to find tracked drug: {target_set_id}")
+            if existing is None:
+                raise RuntimeError(f"Unable to find tracked drug: {target_set_id}")
 
-        product_id = existing[0]
+            product_id = existing[0]
     if option_ids is not None:
         for oid in option_ids:
             link_drug_option(product_id=product_id, option_id=oid)
@@ -459,8 +510,11 @@ def update_tracked_drug(
     effective_time: str | None = None,
     id: str | None = None,
     version: str | None = None,
-) -> None:
+) -> bool:
     tracked_json = json.dumps(tracked_info, ensure_ascii=False)
+    effective_time = effective_time or None
+    id = id or None
+    version = version or None
     query = """
     UPDATE tracked_drugs
     SET tracked_info = ?,
@@ -468,8 +522,13 @@ def update_tracked_drug(
         id = COALESCE(?, id),
         version = COALESCE(?, version)
     WHERE product_id = ?
+    RETURNING product_id
     """
-    con.execute(query, [tracked_json, effective_time, id, version, product_id])
+    with get_connection(write=True) as con:
+        row = con.execute(
+            query, [tracked_json, effective_time, id, version, product_id]
+        ).fetchone()
+    return row is not None
 
 
 def add_tracked_drugs(
@@ -495,16 +554,17 @@ def remove_tracked_drug(
     if set_id is None and product_id is None:
         raise ValueError("Either set_id or product_id must be provided.")
 
-    if product_id is None and set_id is not None:
-        row = con.execute(
-            "SELECT product_id FROM tracked_drugs WHERE set_id = ?", [set_id]
-        ).fetchone()
-        if not row:
-            return False
-        product_id = row[0]
+    with get_connection(write=True) as con:
+        if product_id is None and set_id is not None:
+            row = con.execute(
+                "SELECT product_id FROM tracked_drugs WHERE set_id = ?", [set_id]
+            ).fetchone()
+            if not row:
+                return False
+            product_id = row[0]
 
-    con.execute("DELETE FROM options_drugs WHERE product_id = ?", [product_id])
-    con.execute("DELETE FROM tracked_drugs WHERE product_id = ?", [product_id])
+        con.execute("DELETE FROM options_drugs WHERE product_id = ?", [product_id])
+        con.execute("DELETE FROM tracked_drugs WHERE product_id = ?", [product_id])
     return True
 
 
@@ -533,60 +593,61 @@ def read_tracked_drugs() -> list[dict]:
     LEFT JOIN options o ON od.option_id = o.id
     ORDER BY d.product_id ASC
     """
-    rows = con.execute(query).fetchall()
-    drugs_map = {}
-    for r in rows:
-        pid = r[0]
-        if pid not in drugs_map:
-            raw_info = r[14]
-            tracked_info = None
-            if raw_info:
-                if isinstance(raw_info, dict):
-                    tracked_info = raw_info
-                else:
-                    try:
-                        tracked_info = json.loads(raw_info)
-                    except Exception:
-                        tracked_info = None
+    with get_connection() as con:
+        rows = con.execute(query).fetchall()
+        drugs_map = {}
+        for r in rows:
+            pid = r[0]
+            if pid not in drugs_map:
+                raw_info = r[14]
+                tracked_info = None
+                if raw_info:
+                    if isinstance(raw_info, dict):
+                        tracked_info = raw_info
+                    else:
+                        try:
+                            tracked_info = json.loads(raw_info)
+                        except Exception:
+                            tracked_info = None
 
-            doc_id = r[15]
-            version = r[16]
-            effective_time = r[10]
+                doc_id = r[15]
+                version = r[16]
+                effective_time = r[10]
 
-            if not doc_id or not version:
-                cache_row = con.execute(
-                    "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
-                    [r[1]],
-                ).fetchone()
-                if cache_row:
-                    doc_id = doc_id or cache_row[0]
-                    version = version or cache_row[1]
-                    effective_time = effective_time or cache_row[2]
+                if not doc_id or not version:
+                    cache_row = con.execute(
+                        "SELECT id, version, effective_time FROM final_dataset_cache WHERE set_id = ? LIMIT 1",
+                        [r[1]],
+                    ).fetchone()
+                    if cache_row:
+                        doc_id = doc_id or cache_row[0]
+                        version = version or cache_row[1]
+                        effective_time = effective_time or cache_row[2]
 
-            drugs_map[pid] = {
-                "product_id": r[0],
-                "set_id": r[1],
-                "brand_name": r[2],
-                "generic_name": r[3],
-                "manufacturer_name": r[4],
-                "dosage_form": r[5],
-                "route": r[6],
-                "product_type": r[7],
-                "product_ndc": r[8],
-                "package_ndc": r[9],
-                "effective_time": effective_time,
-                "tracked_info": tracked_info,
-                "id": doc_id,
-                "version": version,
-                "options": [],
-                "monitored_sections": [],
-            }
-        if r[11] is not None:
-            drugs_map[pid]["options"].append({"id": r[11], "name": r[12]})
-            if r[13]:
-                for sec in r[13]:
-                    if sec not in drugs_map[pid]["monitored_sections"]:
-                        drugs_map[pid]["monitored_sections"].append(sec)
+                drugs_map[pid] = {
+                    "product_id": r[0],
+                    "set_id": r[1],
+                    "brand_name": r[2],
+                    "generic_name": r[3],
+                    "manufacturer_name": r[4],
+                    "dosage_form": r[5],
+                    "route": r[6],
+                    "product_type": r[7],
+                    "product_ndc": r[8],
+                    "package_ndc": r[9],
+                    "effective_time": effective_time,
+                    "tracked_info": tracked_info,
+                    "id": doc_id,
+                    "version": version,
+                    "options": [],
+                    "monitored_sections": [],
+                }
+            if r[11] is not None:
+                drugs_map[pid]["options"].append({"id": r[11], "name": r[12]})
+                if r[13]:
+                    for sec in r[13]:
+                        if sec not in drugs_map[pid]["monitored_sections"]:
+                            drugs_map[pid]["monitored_sections"].append(sec)
 
     return list(drugs_map.values())
 
@@ -633,24 +694,32 @@ def get_tracked_drug_metadata(
 
 
 def read_tracked_set_ids() -> list[str]:
-    rows = con.execute("SELECT set_id FROM tracked_drugs WHERE set_id IS NOT NULL").fetchall()
+    with get_connection() as con:
+        rows = con.execute(
+            "SELECT set_id FROM tracked_drugs WHERE set_id IS NOT NULL"
+        ).fetchall()
     return [r[0] for r in rows if r[0]]
 
 
 def is_drug_tracked(set_id: str) -> bool:
-    row = con.execute("SELECT 1 FROM tracked_drugs WHERE set_id = ? LIMIT 1", [set_id]).fetchone()
+    with get_connection() as con:
+        row = con.execute(
+            "SELECT 1 FROM tracked_drugs WHERE set_id = ? LIMIT 1", [set_id]
+        ).fetchone()
     return row is not None
 
 
 def read_all_options() -> list[dict]:
-    rows = con.execute("SELECT id, name, list_of_options FROM options ORDER BY id ASC").fetchall()
+    with get_connection() as con:
+        rows = con.execute("SELECT id, name, list_of_options FROM options ORDER BY id ASC").fetchall()
     return [{"id": r[0], "name": r[1], "list_of_options": r[2]} for r in rows]
 
 
 def get_option_by_name(name: str) -> dict | None:
-    row = con.execute(
-        "SELECT id, name, list_of_options FROM options WHERE name = ? LIMIT 1", [name]
-    ).fetchone()
+    with get_connection() as con:
+        row = con.execute(
+            "SELECT id, name, list_of_options FROM options WHERE name = ? LIMIT 1", [name]
+        ).fetchone()
     if row:
         return {"id": row[0], "name": row[1], "list_of_options": row[2]}
     return None
@@ -658,24 +727,26 @@ def get_option_by_name(name: str) -> dict | None:
 
 def create_option(name: str, list_of_options: list[str]) -> int:
     existing = get_option_by_name(name)
-    if existing:
-        con.execute(
-            "UPDATE options SET list_of_options = ? WHERE name = ?",
-            [list_of_options, name],
-        )
-        return existing["id"]
-    res = con.execute(
-        "INSERT INTO options (name, list_of_options) VALUES (?, ?) RETURNING id",
-        [name, list_of_options],
-    ).fetchone()
+    with get_connection(write=True) as con:
+        if existing:
+            con.execute(
+                "UPDATE options SET list_of_options = ? WHERE name = ?",
+                [list_of_options, name],
+            )
+            return existing["id"]
+        res = con.execute(
+            "INSERT INTO options (name, list_of_options) VALUES (?, ?) RETURNING id",
+            [name, list_of_options],
+        ).fetchone()
     return res[0]
 
 
 def link_drug_option(product_id: int, option_id: int) -> None:
-    con.execute(
-        "INSERT INTO options_drugs (option_id, product_id) VALUES (?, ?) ON CONFLICT (option_id, product_id) DO NOTHING",
-        [option_id, product_id],
-    )
+    with get_connection(write=True) as con:
+        con.execute(
+            "INSERT INTO options_drugs (option_id, product_id) VALUES (?, ?) ON CONFLICT (option_id, product_id) DO NOTHING",
+            [option_id, product_id],
+        )
 
 
 def get_drug_monitored_sections(
@@ -702,14 +773,15 @@ def get_drug_monitored_sections(
 
 
 def get_available_fields() -> list[str]:
-    list_of_cols = (
-        con.execute(f"""
-        SELECT column_name 
-        FROM (DESCRIBE SELECT * FROM '{csv_path}');
-        """)
-        .fetchnumpy()["column_name"]
-        .tolist()
-    )
+    with get_connection() as con:
+        list_of_cols = (
+            con.execute(f"""
+            SELECT column_name 
+            FROM (DESCRIBE SELECT * FROM '{csv_path.as_posix()}');
+            """)
+            .fetchnumpy()["column_name"]
+            .tolist()
+        )
     excluced_cols = [
         "openfda.application_number",
         "openfda.generic_name",
@@ -761,7 +833,8 @@ def fetch_tracked_field_values(set_id: str, fields: list[str]) -> dict:
     WHERE set_id = ?
     LIMIT 1
     """
-    row = con.execute(query, [set_id]).fetchone()
+    with get_connection() as con:
+        row = con.execute(query, [set_id]).fetchone()
     if row:
         return dict(zip(fields, row))
     return {f: None for f in fields}

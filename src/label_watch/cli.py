@@ -1,14 +1,12 @@
 from typing import Annotated
 
 from InquirerPy import inquirer
-import pandas as pd
 import questionary
 import typer
 
 from label_watch.compare import run_comparisons
 from label_watch.database_reader import (
     add_tracked_drug,
-    add_tracked_drugs,
     create_option,
     fetch_tracked_field_values,
     filter_records_by_dosage_form,
@@ -19,27 +17,17 @@ from label_watch.database_reader import (
     read_all_options,
     read_dosage_forms,
     read_records,
+    read_tracked_drugs,
 )
-from label_watch.file_handler import createNewFileUsingProductIds
-from label_watch.gui import renderGrid
+from label_watch.gui import launch_gui
 from label_watch.snapshots import generate_snapshot
 
 app = typer.Typer(no_args_is_help=True)
 
 
 @app.command()
-def start():
-    """
-    START
-    """
-    typer.echo("Welcome to LabelWatch")
-
-
-@app.command()
 def select_labels():
-    """
-    Use this function to select the set id you want to monitor by searching by drug name and company name
-    """
+    """Search for drug labels by brand/generic name and manufacturer to track."""
     selected = questionary.select(
         "How do you want to search for the drug of your interest ?",
         choices=["Brand Name", "Generic Drug Name"],
@@ -51,7 +39,6 @@ def select_labels():
         selected_drug = inquirer.fuzzy(
             message="Search for a drug by its brand name: ", choices=brand_names
         ).execute()
-
     else:
         generic_drug_names = read_all_generic_names()
         selected_generic_drug = inquirer.fuzzy(
@@ -95,7 +82,6 @@ def select_labels_phase2(
         typer.echo("Only one record found; adding to tracked set ids.")
         record = returned_records[0]
 
-        # --- Pick or create a tracking option (mirrors the web GUI) ---
         options = read_all_options()
         option_names = [opt["name"] for opt in options]
         choice = questionary.select(
@@ -121,7 +107,6 @@ def select_labels_phase2(
             tracked_fields = selected_option["list_of_options"]
 
         product_id = add_tracked_drug(record=record, option_ids=[option_id])
-
         tracked_data = fetch_tracked_field_values(record["set_id"], tracked_fields)
         snapshot_path = generate_snapshot(record, tracked_data, product_id=product_id)
         typer.echo(f"Snapshot created at {snapshot_path}")
@@ -138,99 +123,73 @@ def select_labels_phase2(
                 returned_records, selected_dosage_form
             )
 
-    rows = []
-
-    for record in returned_records:
-        openfda = record.get("openfda", {})
-
-        rows.append(
-            {
-                "set_id": record.get("set_id"),
-                "id": record.get("id"),
-                "version": record.get("version"),
-                "effective_time": record.get("effective_time"),
-                "brand_name": openfda.get("brand_name", []),
-                "manufacturer": openfda.get("manufacturer_name", []),
-                "generic_name": openfda.get("generic_name", []),
-                "product_ndc": openfda.get("product_ndc", []),
-                "package_ndc": openfda.get("package_ndc", []),
-                "strength": openfda.get("strength", []),
-                "dosage_form": openfda.get("dosage_form", []),
-                "route": openfda.get("route", []),
-                "product_type": openfda.get("product_type", []),
-            }
-        )
-
-    df = pd.DataFrame(rows)
-
-    records_by_set_id = {
-        record["set_id"]: record for record in returned_records if record.get("set_id")
-    }
-    display_df = df[
-        [
-            "set_id",
-            "brand_name",
-            "generic_name",
-            "manufacturer",
-            "dosage_form",
-            "route",
-        ]
-    ].copy()
-    for column in display_df.columns:
-        if column != "set_id":
-            display_df[column] = display_df[column].map(
-                lambda value: ", ".join(map(str, value)) if isinstance(value, list) else value
-            )
-
-    def save_selection(set_ids: list[str], option_ids: list[int]) -> list[int]:
-        records = [records_by_set_id[set_id] for set_id in dict.fromkeys(set_ids)]
-        return add_tracked_drugs(records, option_ids=option_ids)
-
-    renderGrid(
-        display_df,
-        save_selection,
-        get_options=read_all_options,
-        create_snapshots=createNewFileUsingProductIds,
-    )
+    typer.echo(f"Opening WebGUI for {len(returned_records)} matching record(s)...")
+    launch_gui(initial_records=returned_records)
 
 
 @app.command(name="add_labels")
 def add_labels_to_monitor(
-    set_label: Annotated[str, "The set label you want the monitoring to be done on"],
+    set_label: Annotated[str, "The set_id of the label you want to monitor"],
 ):
-    """
-    Directly add new labels to add to your monitoring list
-    If you are unsure about the set label of the drug report you want to monitor use the command select_labels instead
-    """
+    """Directly add a label by set_id to your monitoring list."""
+    product_id = add_tracked_drug(set_id=set_label)
+    typer.echo(f"Added label {set_label} as tracked drug #{product_id}.")
+
+
+@app.command()
+def tracked():
+    """List all currently monitored drug labels."""
+    drugs = read_tracked_drugs()
+    if not drugs:
+        typer.echo("No tracked drugs found.")
+        return
+    for d in drugs:
+        typer.echo(
+            f"#{d['product_id']} | {d.get('brand_name') or 'Unknown'} "
+            f"({d.get('generic_name') or 'N/A'}) | set_id={d['set_id']} | "
+            f"v{d.get('version') or '-'} | effective={d.get('effective_time') or '-'}"
+        )
 
 
 @app.command(name="compare")
 def compare_labels():
-    """
-    Check for changes in monitored labels by polling openFDA and generating comparison reports
-    """
+    """Check for changes in monitored labels by polling openFDA and generating comparison reports."""
     run_comparisons()
 
 
-def start():
-    typer.echo("Welcome to LabelWatch !")
-    typer.echo("This application was designed to assist in helping you monitor drug label changes")
+@app.command()
+def gui(port: int = 8082):
+    """Launch the LabelWatch WebGUI with full routing (monitored labels, selection, options)."""
+    launch_gui(port=port)
 
-    choice = inquirer.fuzzy(
-        message="Select an option to proceed",
-        choices=[
-            "1. Add new labels to monitor",
-            "2. Check for changes in monitored labels",
-            "3. View monitored labels",
-            "4. Go to options",
-            "5. Refresh Internal Database (Reccomended on a weekly basis)",
-            "5. Exit",
-        ],
-    ).execute()[0:1]
-    if choice == "1":
-        select_labels()
-    elif choice == "2":
-        run_comparisons()
+
+@app.command()
+def start():
+    typer.echo("Welcome to LabelWatch!")
+    typer.echo("Monitor pharmaceutical drug label changes via CLI or WebGUI.\n")
+
+    while True:
+        choice = inquirer.fuzzy(
+            message="Select an option to proceed",
+            choices=[
+                "1. Add new labels to monitor",
+                "2. Check for changes in monitored labels",
+                "3. View monitored labels",
+                "4. Launch WebGUI",
+                "5. Exit",
+            ],
+        ).execute()[:1]
+
+        if choice == "1":
+            select_labels()
+        elif choice == "2":
+            run_comparisons()
+        elif choice == "3":
+            tracked()
+        elif choice == "4":
+            gui()
+        elif choice == "5":
+            break
 
 
 if __name__ == "__main__":

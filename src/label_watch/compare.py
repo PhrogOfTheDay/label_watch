@@ -196,20 +196,42 @@ def ensure_baseline_snapshot(
 ) -> tuple[Path, dict]:
     """
     Ensure the drug has a baseline snapshot in its folder before comparison.
+    Prefers the latest tracked_info stored in the database so subsequent
+    comparisons diff against the most recent persisted state.
     Returns (snapshot_path, tracked_data).
     """
     existing_snaps = sorted(
         [f for f in folder.glob("*.md") if not f.name.startswith("comparison_report_")],
         key=lambda f: f.stat().st_mtime,
     )
+    all_reports = sorted(
+        list(folder.glob("comparison_report_*.md")),
+        key=lambda f: f.stat().st_mtime,
+    )
+    set_id = drug["set_id"]
+    pid = drug["product_id"]
+
+    # Prefer latest persisted state from database
+    if drug.get("tracked_info"):
+        if all_reports:
+            ref_file = all_reports[-1]
+        elif existing_snaps:
+            ref_file = existing_snaps[-1]
+        else:
+            doc_id = drug.get("id") or "unknown"
+            record = read_record_by_set_id(set_id) or drug
+            record_dict = dict(record)
+            record_dict["id"] = doc_id
+            record_dict["version"] = drug.get("version") or ""
+            record_dict["effective_time"] = drug.get("effective_time") or ""
+            ref_file = generate_snapshot(record_dict, drug["tracked_info"], product_id=pid)
+        return ref_file, drug["tracked_info"]
+
     if existing_snaps:
         snap_file = existing_snaps[-1]
         data = extract_json_from_snapshot(snap_file)
         if data:
             return snap_file, data
-
-    set_id = drug["set_id"]
-    pid = drug["product_id"]
 
     # Check root comparisons folder for legacy snapshot files
     root_snaps = sorted(
@@ -224,17 +246,6 @@ def ensure_baseline_snapshot(
             dest_file = folder / f"{set_id}_{doc_id}_{pid}.md"
             dest_file.write_text(root_snap.read_text(encoding="utf-8"), encoding="utf-8")
             return dest_file, data
-
-    # If drug already has tracked_info in DB
-    if drug.get("tracked_info"):
-        doc_id = drug.get("id") or "unknown"
-        record = read_record_by_set_id(set_id) or drug
-        record_dict = dict(record)
-        record_dict["id"] = doc_id
-        record_dict["version"] = drug.get("version") or ""
-        record_dict["effective_time"] = drug.get("effective_time") or ""
-        snap_file = generate_snapshot(record_dict, drug["tracked_info"], product_id=pid)
-        return snap_file, drug["tracked_info"]
 
     # Query openFDA for initial baseline values (faster than scanning 8GB CSV)
     label_record = poll_openfda_for_drug(drug)
@@ -402,9 +413,9 @@ def run_comparisons() -> list[dict]:
         new_tracked_data = extract_tracked_fields_from_label(label_record, monitored_fields)
 
         curr_version = str(label_record.get("version") or prev_version)
-        new_doc_id = str(label_record.get("id") or drug.get("id") or "")
-        new_effective_time = str(
-            label_record.get("effective_time") or drug.get("effective_time") or ""
+        new_doc_id = str(label_record.get("id") or drug.get("id") or "") or None
+        new_effective_time = (
+            str(label_record.get("effective_time") or drug.get("effective_time") or "") or None
         )
 
         # 5. Detect changes across monitored sections
@@ -434,7 +445,7 @@ def run_comparisons() -> list[dict]:
         )
         report_path.write_text(report_content, encoding="utf-8")
 
-        update_tracked_drug(
+        updated = update_tracked_drug(
             product_id=pid,
             tracked_info=new_tracked_data,
             effective_time=new_effective_time,
@@ -453,7 +464,13 @@ def run_comparisons() -> list[dict]:
             typer.secho("  No changes detected across monitored sections.", fg=typer.colors.GREEN)
 
         typer.echo(f"  Comparison report: {report_path}")
-        typer.echo("  Database updated with latest values from openFDA.\n")
+        if updated:
+            typer.echo("  Database updated with latest values from openFDA.\n")
+        else:
+            typer.secho(
+                f"  Warning: Database row for product_id={pid} was not updated.",
+                fg=typer.colors.RED,
+            )
 
         results.append(
             {
