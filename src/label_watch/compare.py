@@ -170,7 +170,7 @@ def get_drug_comparisons_folder(drug: dict, doc_id: str | None = None) -> Path:
     # Look for existing folder matching set_id and product_id
     if comparisons_folder.exists():
         for p in comparisons_folder.iterdir():
-            if p.is_dir() and (p.name.startswith(f"{set_id}_") or p.name.endswith(f"_{pid}")):
+            if p.is_dir() and p.name.endswith(f"_{pid}"):
                 return p
 
     # Otherwise create standard folder
@@ -194,12 +194,6 @@ def extract_json_from_snapshot(snapshot_path: Path) -> dict | None:
 def ensure_baseline_snapshot(
     drug: dict, folder: Path, monitored_fields: list[str]
 ) -> tuple[Path, dict]:
-    """
-    Ensure the drug has a baseline snapshot in its folder before comparison.
-    Prefers the latest tracked_info stored in the database so subsequent
-    comparisons diff against the most recent persisted state.
-    Returns (snapshot_path, tracked_data).
-    """
     existing_snaps = sorted(
         [f for f in folder.glob("*.md") if not f.name.startswith("comparison_report_")],
         key=lambda f: f.stat().st_mtime,
