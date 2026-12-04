@@ -34,9 +34,7 @@ def ensure_initialized() -> None:
     try:
         if not db_existed:
             typer.echo(f"Created new DuckDB database at: {duckdb_path}")
-        initialize_db(con)
-        con.execute("CHECKPOINT")
-        if not db_existed:
+            initialize_db(con)
             typer.echo("Database initialized successfully, cache has been built !")
     finally:
         con.close()
@@ -91,6 +89,18 @@ def initialize_db(con: duckdb.DuckDBPyConnection) -> None:
         );
         """
     )
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS preferences (
+            option_id VARCHAR NOT NULL PRIMARY KEY,
+            option_value VARCHAR NOT NULL,
+            option_description VARCHAR,
+        );
+        """
+    )
+    con.execute("""
+        insert into preferences values('Use-AI', 'false', 'Use AI for summarizing label changes. Can result in reduction in performance based on your computer specifications');
+    """)
     con.execute("DELETE FROM options WHERE id NOT IN (SELECT MIN(id) FROM options GROUP BY name);")
     con.execute(
         """
@@ -140,9 +150,6 @@ def initialize_db(con: duckdb.DuckDBPyConnection) -> None:
         );
         """
     )
-    # DuckDB implements UPDATE as DELETE+INSERT, which fails when another table
-    # holds a FOREIGN KEY reference to tracked_drugs or options. Migrate legacy
-    # options_drugs tables that still carry FK constraints while preserving rows.
     has_fk = con.execute(
         """
         SELECT 1
@@ -168,6 +175,33 @@ def initialize_db(con: duckdb.DuckDBPyConnection) -> None:
     build_dataset_cache(con)
 
 
+def get_preferences() -> []:
+    con = duckdb.connect(duckdb_path.as_posix())
+    prefs = []
+    try:
+        result = con.execute("SELECT * FROM preferences").fetchall()
+        for row in result:
+            prefs.append(
+                {"option_id": row[0], "option_value": row[1], "option_description": row[2]}
+            )
+    except Exception:
+        pass
+    return prefs
+
+
+def get_preference_value(preference_name: str) -> dict | None:
+    con = duckdb.connect(duckdb_path.as_posix())
+    try:
+        result = con.execute(
+            "SELECT option_value FROM preferences WHERE option_id = ?", [preference_name]
+        ).fetchone()
+        if result:
+            return result[0]
+    except Exception:
+        pass
+    return None
+
+
 def _parse_list_str(val: str | None) -> list[str]:
     """Parse a JSON list string into a Python list of strings."""
     if not val:
@@ -190,6 +224,18 @@ def _format_str_val(val: str | list[str] | None) -> str | None:
         return ", ".join(items) if items else None
     cleaned = str(val).strip()
     return cleaned if cleaned else None
+
+
+def update_preference_value(preference_name: str, new_value: str) -> bool:
+    con = duckdb.connect(duckdb_path.as_posix())
+    try:
+        con.execute(
+            "UPDATE preferences SET option_value = ? WHERE option_id = ?",
+            [new_value, preference_name],
+        )
+        return True
+    except Exception:
+        return False
 
 
 def read_all_brand_names() -> list[str]:
@@ -695,9 +741,7 @@ def get_tracked_drug_metadata(
 
 def read_tracked_set_ids() -> list[str]:
     with get_connection() as con:
-        rows = con.execute(
-            "SELECT set_id FROM tracked_drugs WHERE set_id IS NOT NULL"
-        ).fetchall()
+        rows = con.execute("SELECT set_id FROM tracked_drugs WHERE set_id IS NOT NULL").fetchall()
     return [r[0] for r in rows if r[0]]
 
 
@@ -711,7 +755,9 @@ def is_drug_tracked(set_id: str) -> bool:
 
 def read_all_options() -> list[dict]:
     with get_connection() as con:
-        rows = con.execute("SELECT id, name, list_of_options FROM options ORDER BY id ASC").fetchall()
+        rows = con.execute(
+            "SELECT id, name, list_of_options FROM options ORDER BY id ASC"
+        ).fetchall()
     return [{"id": r[0], "name": r[1], "list_of_options": r[2]} for r in rows]
 
 
@@ -853,3 +899,6 @@ def get_tracked_drugs(set_ids: list[str] = None, product_ids: list[int] = None) 
             if drug:
                 tracked_drugs.append(drug)
     return tracked_drugs
+
+
+ensure_initialized()

@@ -3,18 +3,21 @@ import difflib
 import json
 from pathlib import Path
 import re
+
+from config.config import comparisons_folder, snapshot_template
 import requests
 import typer
 
-from config.config import comparisons_folder
 from label_watch.database_reader import (
     fetch_tracked_field_values,
     get_drug_monitored_sections,
+    get_preference_value,
     read_record_by_set_id,
     read_tracked_drugs,
     update_tracked_drug,
 )
 from label_watch.snapshots import generate_snapshot
+from label_watch.summarizer import summarize_changes
 
 
 def poll_openfda_for_drug(drug: dict) -> dict | None:
@@ -42,7 +45,6 @@ def poll_openfda_for_drug(drug: dict) -> dict | None:
             except Exception:
                 pass
 
-    # Strategy 2: set_id alone
     if set_id:
         try:
             resp = requests.get(
@@ -55,7 +57,6 @@ def poll_openfda_for_drug(drug: dict) -> dict | None:
         except Exception:
             pass
 
-    # Strategy 3: brand_name + generic_name
     conditions = []
     if brand_name:
         conditions.append(f'openfda.brand_name:"{brand_name}"')
@@ -282,9 +283,6 @@ def build_comparison_report(
     curr_snapshot_ref: str,
     monitored_fields: list[str],
 ) -> str:
-    """
-    Builds the Markdown comparison report following Change Snapshot Template.md.
-    """
     openfda = (
         label_record.get("openfda", {}) if isinstance(label_record.get("openfda"), dict) else {}
     )
@@ -320,42 +318,40 @@ def build_comparison_report(
 
     snapshot_json = json.dumps(new_tracked_data, indent=2, ensure_ascii=False)
     monitored_text = ", ".join(monitored_fields)
-
-    report_content = f"""---
-tags:
-  - phase1
-  - task1a
-  - template
----
-
-## Overviews
-
-**Brand Name**: {brand_name}
-**Generic Name**: {generic_name}
-**Manufacturer**: {manufacturer_name}
-**Label Set ID**: {set_id}
-**Label Document ID**: {doc_id}
-**Label Version**: {curr_version}
-**Label Effective Date**: {effective_time}
-**Fetched At**: {fetched_at}
-
-## What Changed
-
-{what_changed_text}
-## Snapshot
-
-```json
-{snapshot_json}
-```
-
-## Comparison Metadata
-
-- **Previous Snapshot:** {prev_snapshot_ref}
-    
-- **Current Snapshot:** {curr_snapshot_ref}
-    
-- **Sections Monitored:** {monitored_text}
-"""
+    template = snapshot_template.read_text(encoding="utf-8")
+    if get_preference_value("Use-AI") == "true":
+        report_content = template.format(
+            brand_name=brand_name,
+            generic_name=generic_name,
+            ai_overview=summarize_changes(changes),
+            manufacturer_name=manufacturer_name,
+            set_id=set_id,
+            id=doc_id,
+            version=curr_version,
+            effective_time=effective_time,
+            fetched_at=fetched_at,
+            tracked_fields=snapshot_json,
+            monitored_fields=monitored_text,
+            prev_snapshot_ref=prev_snapshot_ref,
+            curr_snapshot_ref=curr_snapshot_ref,
+            what_changed_section=what_changed_text,
+        )
+    else:
+        report_content = template.format(
+            brand_name=brand_name,
+            generic_name=generic_name,
+            manufacturer_name=manufacturer_name,
+            set_id=set_id,
+            id=doc_id,
+            version=curr_version,
+            effective_time=effective_time,
+            fetched_at=fetched_at,
+            tracked_fields=snapshot_json,
+            monitored_fields=monitored_text,
+            prev_snapshot_ref=prev_snapshot_ref,
+            curr_snapshot_ref=curr_snapshot_ref,
+            what_changed_section=what_changed_text,
+        )
     return report_content
 
 

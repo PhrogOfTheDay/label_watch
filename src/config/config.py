@@ -9,6 +9,14 @@ csv_path = data_dir / "final" / "final_dataset.csv"
 comparisons_folder = top_level_dir / "comparisons"
 snapshot_template = top_level_dir / "templates" / "snapshot_template.md"
 change_snapshot_template = top_level_dir.parent / "Change Snapshot Template.md"
-if not change_snapshot_template.exists():
-    change_snapshot_template = top_level_dir / "templates" / "change_snapshot_template.md"
 
+
+def initialize_imports():
+    from label_watch.database_reader import get_preference_value
+
+    global change_snapshot_template
+    if get_preference_value("Use-AI") == "true":
+        change_snapshot_template = top_level_dir.parent / "Change Snapshot Template With AI.md"
+
+
+initialize_imports()

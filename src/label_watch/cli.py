@@ -11,6 +11,7 @@ from label_watch.database_reader import (
     fetch_tracked_field_values,
     filter_records_by_dosage_form,
     get_available_fields,
+    get_preferences,
     read_all_brand_names,
     read_all_generic_names,
     read_all_manufacturers,
@@ -18,6 +19,7 @@ from label_watch.database_reader import (
     read_dosage_forms,
     read_records,
     read_tracked_drugs,
+    update_preference_value,
 )
 from label_watch.gui import launch_gui
 from label_watch.snapshots import generate_snapshot
@@ -125,6 +127,7 @@ def select_labels_phase2(
 
     typer.echo(f"Opening WebGUI for {len(returned_records)} matching record(s)...")
     launch_gui(initial_records=returned_records)
+    start()
 
 
 @app.command(name="add_labels")
@@ -157,10 +160,38 @@ def compare_labels():
     run_comparisons()
 
 
-@app.command()
-def gui(port: int = 8082):
-    """Launch the LabelWatch WebGUI with full routing (monitored labels, selection, options)."""
-    launch_gui(port=port)
+def change_preferences():
+    typer.echo("Current Preferences:")
+    preferences = get_preferences()
+
+    for pref in preferences:
+        typer.echo(
+            f"- {pref['option_id']}: {pref['option_value']}\n Description: {pref.get('option_description', 'No description available')}\n"
+        )
+    typer.echo("What preference value should you like to change?")
+    while True:
+        choice = inquirer.fuzzy(
+            message="Select a preference to change:",
+            choices=[pref["option_id"] for pref in preferences] + ["Exit"],
+        ).execute()
+        if choice == "Exit":
+            break
+        else:
+            selected_pref = next(
+                (pref for pref in preferences if pref["option_id"] == choice), None
+            )
+            if selected_pref:
+                new_value = questionary.text(
+                    f"Enter new value for {selected_pref['option_id']} (current: {selected_pref['option_value']}):"
+                ).ask()
+                if new_value:
+                    update_preference_value(selected_pref["option_id"], new_value)
+                    typer.echo(f"Updated {selected_pref['option_id']} to {new_value}.")
+                else:
+                    typer.echo("No value entered, preference not changed.")
+            else:
+                typer.echo("Selected preference not found.")
+    start()
 
 
 @app.command()
@@ -175,8 +206,9 @@ def start():
                 "1. Add new labels to monitor",
                 "2. Check for changes in monitored labels",
                 "3. View monitored labels",
-                "4. Launch WebGUI",
-                "5. Exit",
+                "4. Change Preferences",
+                "5. Launch WebGUI",
+                "6. Exit",
             ],
         ).execute()[:1]
 
@@ -187,8 +219,11 @@ def start():
         elif choice == "3":
             tracked()
         elif choice == "4":
-            gui()
+            change_preferences()
         elif choice == "5":
+            launch_gui()
+            pass
+        elif choice == "6":
             break
 
 

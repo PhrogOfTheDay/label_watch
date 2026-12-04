@@ -55,6 +55,7 @@ def _render_nav(active: str) -> None:
                 ("Monitored Labels", "/"),
                 ("Select Labels", "/select"),
                 ("Tracking Options", "/options"),
+                ("Exit to CLI", "/exit"),
             ]:
                 btn = ui.button(label, on_click=lambda p=path: ui.navigate.to(p)).props("flat")
                 if active == path:
@@ -264,6 +265,11 @@ def monitored_labels_page() -> None:
 
         compare_btn.on_click(on_compare)
         refresh_list()
+
+
+@ui.page("/exit")
+def exit_page() -> None:
+    app.shutdown()
 
 
 @ui.page("/select")
