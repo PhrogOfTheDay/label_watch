@@ -100,6 +100,8 @@ def initialize_db(con: duckdb.DuckDBPyConnection) -> None:
     )
     con.execute("""
         insert into preferences values('Use-AI', 'false', 'Use AI for summarizing label changes. Can result in reduction in performance based on your computer specifications');
+        insert into preferences values('llm_model', 'qwen3:0.6b', 'The language model to use for summarizing label changes.');
+        insert into preferences values('explanation_length', '2048', 'The length of the explanation to generate.');
     """)
     con.execute("DELETE FROM options WHERE id NOT IN (SELECT MIN(id) FROM options GROUP BY name);")
     con.execute(

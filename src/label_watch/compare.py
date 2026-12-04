@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-from config.config import comparisons_folder, snapshot_template
+from config.config import change_snapshot_template, comparisons_folder, snapshot_template
 import requests
 import typer
 
@@ -187,7 +187,7 @@ def extract_json_from_snapshot(snapshot_path: Path) -> dict | None:
         match = re.search(r"```json\s*(\{.*?\})\s*```", text, re.DOTALL)
         if match:
             return json.loads(match.group(1))
-    except Exception:
+    except Exception:  # noqa: S110
         pass
     return None
 
@@ -200,7 +200,7 @@ def ensure_baseline_snapshot(
         key=lambda f: f.stat().st_mtime,
     )
     all_reports = sorted(
-        list(folder.glob("comparison_report_*.md")),
+        folder.glob("comparison_report_*.md"),
         key=lambda f: f.stat().st_mtime,
     )
     set_id = drug["set_id"]
@@ -318,7 +318,7 @@ def build_comparison_report(
 
     snapshot_json = json.dumps(new_tracked_data, indent=2, ensure_ascii=False)
     monitored_text = ", ".join(monitored_fields)
-    template = snapshot_template.read_text(encoding="utf-8")
+    template = change_snapshot_template.read_text(encoding="utf-8")
     if get_preference_value("Use-AI") == "true":
         report_content = template.format(
             brand_name=brand_name,
@@ -326,15 +326,15 @@ def build_comparison_report(
             ai_overview=summarize_changes(changes),
             manufacturer_name=manufacturer_name,
             set_id=set_id,
-            id=doc_id,
-            version=curr_version,
+            doc_id=doc_id,
+            curr_version=curr_version,
             effective_time=effective_time,
             fetched_at=fetched_at,
-            tracked_fields=snapshot_json,
-            monitored_fields=monitored_text,
+            snapshot_json=snapshot_json,
+            monitored_text=monitored_text,
             prev_snapshot_ref=prev_snapshot_ref,
             curr_snapshot_ref=curr_snapshot_ref,
-            what_changed_section=what_changed_text,
+            what_changed_text=what_changed_text,
         )
     else:
         report_content = template.format(
@@ -342,15 +342,15 @@ def build_comparison_report(
             generic_name=generic_name,
             manufacturer_name=manufacturer_name,
             set_id=set_id,
-            id=doc_id,
-            version=curr_version,
+            doc_id=doc_id,
+            curr_version=curr_version,
             effective_time=effective_time,
             fetched_at=fetched_at,
-            tracked_fields=snapshot_json,
-            monitored_fields=monitored_text,
+            snapshot_json=snapshot_json,
+            monitored_text=monitored_text,
             prev_snapshot_ref=prev_snapshot_ref,
             curr_snapshot_ref=curr_snapshot_ref,
-            what_changed_section=what_changed_text,
+            what_changed_text=what_changed_text,
         )
     return report_content
 

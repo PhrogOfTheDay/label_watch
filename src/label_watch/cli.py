@@ -1,3 +1,4 @@
+from multiprocessing import get_context
 from typing import Annotated
 
 from InquirerPy import inquirer
@@ -23,6 +24,26 @@ from label_watch.database_reader import (
 )
 from label_watch.gui import launch_gui
 from label_watch.snapshots import generate_snapshot
+
+
+def open_gui(initial_records=None):
+    ctx = get_context("spawn")
+
+    process = ctx.Process(
+        name="MainProcess",  # Important change
+        target=launch_gui,
+        kwargs={
+            "port": 8082,
+            "initial_records": initial_records,
+        },
+    )
+
+    process.start()
+    process.join()
+
+    if process.exitcode != 0:
+        typer.echo(f"GUI exited with code {process.exitcode}")
+
 
 app = typer.Typer(no_args_is_help=True)
 
@@ -126,7 +147,7 @@ def select_labels_phase2(
             )
 
     typer.echo(f"Opening WebGUI for {len(returned_records)} matching record(s)...")
-    launch_gui(initial_records=returned_records)
+    open_gui(initial_records=returned_records)
     start()
 
 
@@ -221,7 +242,7 @@ def start():
         elif choice == "4":
             change_preferences()
         elif choice == "5":
-            launch_gui()
+            open_gui()
             pass
         elif choice == "6":
             break
