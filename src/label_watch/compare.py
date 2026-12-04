@@ -4,19 +4,18 @@ import json
 from pathlib import Path
 import re
 
-from config.config import change_snapshot_template, comparisons_folder, snapshot_template
+from config.config import change_snapshot_template
 import requests
 import typer
 
 from label_watch.database_reader import (
-    fetch_tracked_field_values,
     get_drug_monitored_sections,
     get_preference_value,
     read_record_by_set_id,
     read_tracked_drugs,
     update_tracked_drug,
 )
-from label_watch.snapshots import generate_snapshot
+from label_watch.snapshots import generate_snapshot, get_drug_comparisons_folder
 from label_watch.summarizer import summarize_changes
 
 
@@ -164,23 +163,6 @@ def detect_field_change(
     }
 
 
-def get_drug_comparisons_folder(drug: dict, doc_id: str | None = None) -> Path:
-    set_id = drug.get("set_id")
-    pid = drug.get("product_id")
-
-    # Look for existing folder matching set_id and product_id
-    if comparisons_folder.exists():
-        for p in comparisons_folder.iterdir():
-            if p.is_dir() and p.name.endswith(f"_{pid}"):
-                return p
-
-    # Otherwise create standard folder
-    folder_id = doc_id or drug.get("id") or "unknown"
-    target = comparisons_folder / f"{set_id}_{folder_id}_{pid}"
-    target.mkdir(parents=True, exist_ok=True)
-    return target
-
-
 def extract_json_from_snapshot(snapshot_path: Path) -> dict | None:
     try:
         text = snapshot_path.read_text(encoding="utf-8")
@@ -206,70 +188,23 @@ def ensure_baseline_snapshot(
     set_id = drug["set_id"]
     pid = drug["product_id"]
 
-    # Prefer latest persisted state from database
-    if drug.get("tracked_info"):
-        if all_reports:
-            ref_file = all_reports[-1]
-        elif existing_snaps:
-            ref_file = existing_snaps[-1]
-        else:
-            doc_id = drug.get("id") or "unknown"
-            record = read_record_by_set_id(set_id) or drug
-            record_dict = dict(record)
-            record_dict["id"] = doc_id
-            record_dict["version"] = drug.get("version") or ""
-            record_dict["effective_time"] = drug.get("effective_time") or ""
-            ref_file = generate_snapshot(record_dict, drug["tracked_info"], product_id=pid)
-        return ref_file, drug["tracked_info"]
+    tracked_info = drug.get("tracked_info")
+    baseline_data = tracked_info if isinstance(tracked_info, dict) and tracked_info else {}
 
-    if existing_snaps:
-        snap_file = existing_snaps[-1]
-        data = extract_json_from_snapshot(snap_file)
-        if data:
-            return snap_file, data
-
-    # Check root comparisons folder for legacy snapshot files
-    root_snaps = sorted(
-        comparisons_folder.glob(f"snapshot_{set_id}_*.md"),
-        key=lambda f: f.stat().st_mtime,
-    )
-    if root_snaps:
-        root_snap = root_snaps[-1]
-        data = extract_json_from_snapshot(root_snap)
-        if data:
-            doc_id = drug.get("id") or "unknown"
-            dest_file = folder / f"{set_id}_{doc_id}_{pid}.md"
-            dest_file.write_text(root_snap.read_text(encoding="utf-8"), encoding="utf-8")
-            return dest_file, data
-
-    # Query openFDA for initial baseline values (faster than scanning 8GB CSV)
-    label_record = poll_openfda_for_drug(drug)
-    if label_record:
-        tracked_data = extract_tracked_fields_from_label(label_record, monitored_fields)
-        doc_id = label_record.get("id") or drug.get("id") or "unknown"
-        version = label_record.get("version") or drug.get("version") or ""
-        effective_time = label_record.get("effective_time") or drug.get("effective_time") or ""
+    if all_reports:
+        ref_file = all_reports[-1]
+    elif existing_snaps:
+        ref_file = existing_snaps[-1]
     else:
-        tracked_data = fetch_tracked_field_values(set_id, monitored_fields)
         doc_id = drug.get("id") or "unknown"
-        version = drug.get("version") or ""
-        effective_time = drug.get("effective_time") or ""
+        record = read_record_by_set_id(set_id) or drug
+        record_dict = dict(record)
+        record_dict["id"] = doc_id
+        record_dict["version"] = drug.get("version") or ""
+        record_dict["effective_time"] = drug.get("effective_time") or ""
+        ref_file = generate_snapshot(record_dict, baseline_data, product_id=pid)
 
-    record = read_record_by_set_id(set_id) or drug
-    record_dict = dict(record)
-    record_dict["id"] = doc_id
-    record_dict["version"] = version
-    record_dict["effective_time"] = effective_time
-
-    update_tracked_drug(
-        product_id=pid,
-        tracked_info=tracked_data,
-        effective_time=effective_time,
-        id=doc_id,
-        version=version,
-    )
-    snap_file = generate_snapshot(record_dict, tracked_data, product_id=pid)
-    return snap_file, tracked_data
+    return ref_file, baseline_data
 
 
 def build_comparison_report(
@@ -381,7 +316,7 @@ def run_comparisons() -> list[dict]:
         typer.echo(f"Checking drug #{pid}: {brand} (set_id: {set_id})")
 
         # 1. Ensure folder and initial baseline snapshot exist
-        folder = get_drug_comparisons_folder(drug)
+        folder = get_drug_comparisons_folder(drug, product_id=pid)
         baseline_snap_path, old_tracked_data = ensure_baseline_snapshot(
             drug, folder, monitored_fields
         )

@@ -24,6 +24,7 @@ dependencies = [
     "loguru",
     "mkdocs",
     "nicegui>=3.18.0",
+    "ollama>=0.6.4",
     "openai>=3.57.0",
     "pandas>=2.3.3",
     "pick>=2.6.0",
